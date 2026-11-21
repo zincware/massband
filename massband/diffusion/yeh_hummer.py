@@ -133,9 +133,18 @@ class KinisiYehHummer(zntrack.Node):
             # Run MCMC
             yh.mcmc()
 
-            # Save MCMC samples
+            # Save the data and the posterior samples. The model is
+            # D_PBC = D_0 - correction_factor / (viscosity * box_length),
+            # with the units of the data, Pa*s and the box length unit.
             safe_structure = sanitize_structure_name(structure)
-            yh.data_group.save_hdf5(self.data_path / f"{safe_structure}_mcmc_samples.h5")
+            sc.DataGroup(
+                {
+                    "data": td,
+                    "D_0": yh.D_infinite._to_datagroup(),
+                    "viscosity": yh.shear_viscosity._to_datagroup(),
+                    "correction_factor": sc.scalar(float(yh._correction_factor)),
+                }
+            ).save_hdf5(self.data_path / f"{safe_structure}_mcmc_samples.h5")
 
             # Store summary statistics as DiffusionData
             D_infinite_std = float(sc.std(yh.D_infinite, ddof=1).value)
