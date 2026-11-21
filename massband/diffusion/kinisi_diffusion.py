@@ -66,6 +66,20 @@ class KinisiSelfDiffusion(zntrack.Node):
         If None, uses kinisi defaults.
     start_dt : float
         Minimum time interval for diffusion coefficient fitting in femtoseconds.
+    drift_correction : {"framework", "com", "none"}, default="framework"
+        Reference that is subtracted from the displacements. ``"framework"`` is
+        the kinisi default, the mean displacement of all atoms outside the
+        analysed structure. It suits a mobile species in a solid. In a liquid it
+        measures each species relative to the others and adds a term of order
+        1/N to the diffusion coefficient. ``"com"`` subtracts the displacement of
+        the centre of mass of the whole system. ``"none"`` applies no correction.
+
+    Notes
+    -----
+    kinisi unwraps the trajectory from one analysed frame to the next. The largest
+    displacement of an atom between two such frames, including any drift of the
+    whole system, must stay well below half the box length. Choose ``step``
+    accordingly.
 
     Attributes
     ----------
@@ -114,6 +128,7 @@ class KinisiSelfDiffusion(zntrack.Node):
     figures_path: Path = zntrack.outs_path(zntrack.nwd / "figures")
     dt: tuple[float, float, float] | None = zntrack.params(None)
     start_dt: float = zntrack.params()  # in fs
+    drift_correction: str = zntrack.params("framework")
 
     diffusion: dict[str, DiffusionData] = zntrack.metrics()
 
@@ -297,6 +312,26 @@ class KinisiSelfDiffusion(zntrack.Node):
             "masses": sc.array(dims=["atoms in particle"], values=masses),
             "progress": True,
         }
+        if self.drift_correction == "com":
+            params["drift_indices"] = sc.array(
+                dims=["particle"],
+                values=np.arange(len(frames[0])),
+                unit=sc.Unit("dimensionless"),
+            )
+            params["drift_weights"] = sc.array(
+                dims=["particle"], values=frames[0].get_masses()
+            )
+        elif self.drift_correction == "none":
+            params["drift_indices"] = sc.array(
+                dims=["particle"],
+                values=np.array([], dtype=int),
+                unit=sc.Unit("dimensionless"),
+            )
+        elif self.drift_correction != "framework":
+            raise ValueError(
+                "drift_correction must be 'framework', 'com' or 'none', "
+                f"got {self.drift_correction!r}"
+            )
         if self.dt is not None:
             params["dt"] = sc.arange(
                 dim="time interval",
