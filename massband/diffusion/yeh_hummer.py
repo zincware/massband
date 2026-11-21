@@ -27,6 +27,14 @@ class KinisiYehHummer(zntrack.Node):
         Lower and upper bounds for infinite-size diffusion coefficient prior in cm^2/s.
     viscosity_bound : tuple[float, float], optional
         Lower and upper bounds for viscosity prior in mPa*s.
+    scale_uncertainty : bool, default=False
+        The fit assumes that the boxes differ only through the finite-size
+        correction and their uncertainties. ``chi2`` of the weighted least-squares
+        line through the boxes tests this. If True and ``chi2 / ndof`` exceeds one,
+        the standard deviation of ``D_infinite`` is multiplied by
+        ``sqrt(chi2 / ndof)``, so that the nodes that use it see an uncertainty
+        that covers the scatter of the boxes. The posterior value is kept in
+        ``std_posterior``.
 
     Attributes
     ----------
@@ -49,6 +57,7 @@ class KinisiYehHummer(zntrack.Node):
     temperature: float = zntrack.params()
     D_infinite_bound: tuple[float, float] | None = zntrack.params(None)
     viscosity_bound: tuple[float, float] | None = zntrack.params(None)
+    scale_uncertainty: bool = zntrack.params(False)
 
     figures_path: Path = zntrack.outs_path(zntrack.nwd / "figures")
     data_path: Path = zntrack.outs_path(zntrack.nwd / "data")
@@ -146,8 +155,21 @@ class KinisiYehHummer(zntrack.Node):
                 }
             ).save_hdf5(self.data_path / f"{safe_structure}_mcmc_samples.h5")
 
+            # Scatter of the boxes about the weighted least-squares line
+            ndof = len(D_values) - 2
+            chi2, scale = float("nan"), 1.0
+            if ndof > 0:
+                x = 1.0 / np.array(box_lengths)
+                y, s = np.array(D_values), np.array(D_errors)
+                design = np.vstack([np.ones_like(x), -x]).T / s[:, None]
+                coef, *_ = np.linalg.lstsq(design, y / s, rcond=None)
+                chi2 = float((((coef[0] - coef[1] * x - y) / s) ** 2).sum())
+                if self.scale_uncertainty:
+                    scale = max(1.0, float(np.sqrt(chi2 / ndof)))
+
             # Store summary statistics as DiffusionData
-            D_infinite_std = float(sc.std(yh.D_infinite, ddof=1).value)
+            D_infinite_posterior_std = float(sc.std(yh.D_infinite, ddof=1).value)
+            D_infinite_std = D_infinite_posterior_std * scale
             self.D_infinite[structure] = {
                 "mean": float(sc.mean(yh.D_infinite).value),
                 "std": D_infinite_std,
@@ -155,6 +177,9 @@ class KinisiYehHummer(zntrack.Node):
                 "occurrences": len(D_values),
                 "unit": str(yh.D_infinite.unit),
                 "box": None,
+                "std_posterior": D_infinite_posterior_std,
+                "chi2": chi2,
+                "ndof": ndof,
             }
             viscosity_std = float(sc.std(yh.shear_viscosity, ddof=1).value)
             self.viscosity[structure] = {
