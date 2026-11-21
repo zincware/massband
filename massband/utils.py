@@ -269,3 +269,36 @@ def compute_msd_fft(positions: np.ndarray) -> np.ndarray:
     _compute_msd_fft_jit = jit(_compute_msd_fft, static_argnames=("n_fft", "N"))
 
     return _compute_msd_fft_jit(pos.reshape((N, -1)), n_fft=n_fft, N=N)
+
+
+def save_fit_samples(path, fit, reference=None) -> None:
+    """Store the data and the posterior samples of a kinisi fit.
+
+    Parameters
+    ----------
+    path : str | Path
+        Target ``.npz`` file.
+    fit : kinisi.fitting.FittingBase
+        Fit of the simulation data, after ``mcmc()``.
+    reference : kinisi.fitting.FittingBase | None
+        Fit of the reference data, stored with the prefix ``reference_``.
+
+    Notes
+    -----
+    For every fit the file holds the abscissa (``temperature``), the fitted
+    ``values`` with their ``variances`` and ``unit``, and one array of posterior
+    samples per parameter with its unit in ``<parameter>_unit``.
+    """
+    out = {}
+    for prefix, f in (("", fit), ("reference_", reference)):
+        if f is None:
+            continue
+        coord = f.coordinate_name or list(f.data.coords.keys())[0]
+        out[prefix + "temperature"] = np.asarray(f.data.coords[coord].values)
+        out[prefix + "values"] = np.asarray(f.data.values)
+        out[prefix + "variances"] = np.asarray(f.data.variances)
+        out[prefix + "unit"] = str(f.data.unit)
+        for name, unit in zip(f.parameter_names, f.parameter_units):
+            out[prefix + name] = np.asarray(f.data_group[name].values)
+            out[prefix + name + "_unit"] = str(unit)
+    np.savez_compressed(path, **out)

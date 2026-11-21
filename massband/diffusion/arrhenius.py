@@ -10,7 +10,7 @@ from kinisi.arrhenius import Arrhenius, VogelFulcherTammann
 from massband.abc import ComparisonResults
 from massband.comparison_utils import create_bar_comparison
 from massband.diffusion.types import DiffusionData
-from massband.utils import sanitize_structure_name
+from massband.utils import sanitize_structure_name, save_fit_samples
 
 
 class KinisiDiffusionArrhenius(zntrack.Node):
@@ -66,6 +66,7 @@ class KinisiDiffusionArrhenius(zntrack.Node):
     data: list[dict[str, DiffusionData]] = zntrack.deps()
     temperatures: list[float] = zntrack.params()
     figures_path: Path = zntrack.outs_path(zntrack.nwd / "figures")
+    data_path: Path = zntrack.outs_path(zntrack.nwd / "data")
     activation_energy_bound: tuple[float, float] = zntrack.params()
     pre_exponential_factor_bound: tuple[float, float] = zntrack.params()
     reference: str | Path | None = zntrack.deps_path()
@@ -224,6 +225,7 @@ class KinisiDiffusionArrhenius(zntrack.Node):
 
     def run(self):
         self.figures_path.mkdir(parents=True, exist_ok=True)
+        self.data_path.mkdir(parents=True, exist_ok=True)
         self.activation_energy = {}
         self.pre_exponential_factor = {}
         self.reference_activation_energy = {}
@@ -334,6 +336,10 @@ class KinisiDiffusionArrhenius(zntrack.Node):
                 }
 
             # Create Arrhenius plot for this structure
+            save_fit_samples(
+                self.data_path / f"{sanitize_structure_name(structure)}_samples.npz",
+                s, s_ref,
+            )
             self._plot_arrhenius(td, s, structure, reference_data, s_ref)
 
     def _load_reference_data(self) -> dict[str, dict[str, float]] | None:
@@ -501,6 +507,7 @@ class KinisiDiffusionVTF(zntrack.Node):
     data: list[dict[str, DiffusionData]] = zntrack.deps()
     temperatures: list[float] = zntrack.params()
     figures_path: Path = zntrack.outs_path(zntrack.nwd / "figures")
+    data_path: Path = zntrack.outs_path(zntrack.nwd / "data")
     activation_energy_bound: tuple[float, float] = zntrack.params()
     pre_exponential_factor_bound: tuple[float, float] = zntrack.params()
     T0_bound: tuple[float, float] = zntrack.params()
@@ -517,6 +524,7 @@ class KinisiDiffusionVTF(zntrack.Node):
 
     def run(self):
         self.figures_path.mkdir(parents=True, exist_ok=True)
+        self.data_path.mkdir(parents=True, exist_ok=True)
         self.activation_energy = {}
         self.pre_exponential_factor = {}
         self.T0 = {}
@@ -645,6 +653,10 @@ class KinisiDiffusionVTF(zntrack.Node):
                 }
 
             # Create VTF plot for this structure
+            save_fit_samples(
+                self.data_path / f"{sanitize_structure_name(structure)}_samples.npz",
+                s, s_ref,
+            )
             self._plot_vtf(td, s, structure, reference_data, s_ref)
 
     def _load_reference_data(self) -> dict[str, dict[str, float]] | None:
