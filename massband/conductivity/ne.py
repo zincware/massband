@@ -1,9 +1,13 @@
+from pathlib import Path
+
 import numpy as np
 import pint
+import scipp as sc
 import zntrack
 from rdkit import Chem
 
 from massband.diffusion.types import DiffusionData
+from massband.utils import sanitize_structure_name
 
 ureg = pint.UnitRegistry()
 
@@ -21,14 +25,29 @@ class NernstEinsteinIonicConductivity(zntrack.Node):
         Optional dictionary of infinite-size diffusion coefficients (e.g., from
         YehHummer finite-size correction). If provided, these D values override
         those in diffusion, while number densities are still computed from diffusion.
+    d_infinite_samples : str | Path | None
+        Optional directory with the posterior samples of the infinite-size
+        diffusion coefficients, the ``data_path`` of `KinisiYehHummer`. If given,
+        the conductivity is computed for every posterior sample and its mean and
+        standard deviation are those of these samples. The samples of the
+        species are combined row by row: for separate fits they are independent
+        draws, for a fit with a shared slope they carry the covariance of the
+        diffusion coefficients. Samples do not contain the factor of
+        ``KinisiYehHummer(scale_uncertainty=True)``.
     temperature : float
         Simulation temperature in Kelvin.
 
     Attributes
     ----------
+    data_path : Path
+        Output directory. Holds ``sigma_samples.npy`` (S/m) if
+        ``d_infinite_samples`` is given, and is empty otherwise.
     conductivity : dict[str, DiffusionData]
         Dictionary mapping "total" to the total ionic conductivity statistics.
         Contains mean, std, var, occurrences (total charged species), unit, and box.
+        With samples it also holds ``std_independent``, the standard deviation
+        from Gaussian error propagation with independent species, and
+        ``n_samples``.
 
     References
     ----------
@@ -39,10 +58,47 @@ class NernstEinsteinIonicConductivity(zntrack.Node):
 
     diffusion: dict[str, DiffusionData] = zntrack.deps()
     d_infinite: dict[str, DiffusionData] | None = zntrack.deps(None)
+    d_infinite_samples: str | Path | None = zntrack.deps_path(None)
     temperature: float = zntrack.params()
+    data_path: Path = zntrack.outs_path(zntrack.nwd / "data")
     conductivity: dict[str, DiffusionData] = zntrack.metrics()
 
+    def _sample_conductivity(
+        self, charged_species: dict, volume, prefactor, std_independent: float
+    ) -> dict:
+        """Statistics of the conductivity over the posterior samples, in S/m.
+
+        Returns an empty dict if ``d_infinite_samples`` is not given.
+        """
+        if self.d_infinite_samples is None:
+            return {}
+        terms = []
+        for kind, (charge, data) in charged_species.items():
+            file = (
+                Path(self.d_infinite_samples)
+                / f"{sanitize_structure_name(kind)}_mcmc_samples.h5"
+            )
+            group = sc.io.load_hdf5(file)["D_0"]
+            d_samples = np.asarray(group["values"], dtype=float).ravel()
+            number_density = data["occurrences"] / volume
+            terms.append(
+                number_density * charge**2 * d_samples * ureg(str(group["unit"]))
+            )
+        n = min(len(t) for t in terms)
+        total = sum(t[:n] for t in terms)
+        samples = (prefactor * total).to(ureg.siemens / ureg.meter).magnitude
+        np.save(self.data_path / "sigma_samples.npy", samples)
+        std = float(np.std(samples, ddof=1))
+        return {
+            "mean": float(np.mean(samples)),
+            "std": std,
+            "var": std**2,
+            "n_samples": int(len(samples)),
+            "std_independent": std_independent,
+        }
+
     def run(self):
+        self.data_path.mkdir(parents=True, exist_ok=True)
         # Extract volume from box field
         box = None
         for data in self.diffusion.values():
@@ -133,18 +189,19 @@ class NernstEinsteinIonicConductivity(zntrack.Node):
             data["occurrences"] for _, data in charged_species.values()
         )
 
-        print(
-            f"Nernst-Einstein ionic conductivity: {sigma.magnitude:.3e} ± {sigma_std.magnitude:.3e} S/m"
-        )
-
         # Store results under "total" key as DiffusionData structure
-        self.conductivity = {
-            "total": {
-                "mean": sigma.magnitude,
-                "std": sigma_std.magnitude,
-                "var": sigma_variance.magnitude,
-                "occurrences": total_charged_species,
-                "unit": str(sigma.units),
-                "box": box,
-            }
+        total = {
+            "mean": float(sigma.magnitude),
+            "std": float(sigma_std.magnitude),
+            "var": float(sigma_variance.magnitude),
+            "occurrences": total_charged_species,
+            "unit": str(sigma.units),
+            "box": box,
         }
+        total.update(
+            self._sample_conductivity(charged_species, volume, prefactor, total["std"])
+        )
+        print(
+            f"Nernst-Einstein ionic conductivity: {total['mean']:.3e} ± {total['std']:.3e} S/m"
+        )
+        self.conductivity = {"total": total}
